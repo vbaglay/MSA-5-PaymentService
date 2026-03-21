@@ -1,0 +1,14 @@
+{
+  "name": "payment-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal Zeebe worker for OrchestrPay payment saga demo",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "zeebe-node": "^8.3.2"
+  }
+}
+

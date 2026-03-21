@@ -1,0 +1,285 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions
+  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+  id="Definitions_PaymentSaga"
+  targetNamespace="http://orchestrpay.local/bpmn">
+
+  <bpmn:process id="payment_process" name="Payment Saga (OrchestrPay)" isExecutable="true">
+
+    <bpmn:startEvent id="Start" name="Платёж инициирован">
+      <bpmn:outgoing>F1</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- RESERVE_FUNDS (компенсация: RELEASE_FUNDS) -->
+    <bpmn:serviceTask id="ReserveFunds" name="RESERVE_FUNDS">
+      <bpmn:documentation>Резервирование средств на счёте пользователя</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="reserve_funds" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F1</bpmn:incoming>
+      <bpmn:outgoing>F2</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- FRAUD_CHECK: allow / deny / manual -->
+    <bpmn:serviceTask id="FraudCheck" name="FRAUD_CHECK">
+      <bpmn:documentation>Проверка в антифрод-системе (allow/deny/manual)</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="fraud_check" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F2</bpmn:incoming>
+      <bpmn:outgoing>F3</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="GwFraud" name="Решение antifraud">
+      <bpmn:incoming>F3</bpmn:incoming>
+      <bpmn:outgoing>F_allow</bpmn:outgoing>
+      <bpmn:outgoing>F_deny</bpmn:outgoing>
+      <bpmn:outgoing>F_manual</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- === Успешный путь: CAPTURE → TRANSFER → NOTIFY → конец === -->
+    <bpmn:serviceTask id="CaptureFunds" name="CAPTURE_FUNDS">
+      <bpmn:documentation>Списание зарезервированных средств (компенсация: REFUND_FUNDS)</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="capture_funds" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F_allow</bpmn:incoming>
+      <bpmn:incoming>F_manual_ok</bpmn:incoming>
+      <bpmn:incoming>F_cutoff</bpmn:incoming>
+      <bpmn:outgoing>F4</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="TransferToMerchant" name="TRANSFER_TO_MERCHANT">
+      <bpmn:documentation>Перевод средств контрагенту</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="transfer_to_merchant" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F4</bpmn:incoming>
+      <bpmn:outgoing>F5</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="NotifySuccess" name="NOTIFY_PARTIES">
+      <bpmn:documentation>Уведомление участников об успехе</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify_success" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F5</bpmn:incoming>
+      <bpmn:outgoing>F_to_end_ok</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndCompleted" name="Payment completed">
+      <bpmn:documentation>Платёж успешно проведён</bpmn:documentation>
+      <bpmn:incoming>F_to_end_ok</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- === Отклонение: RELEASE → NOTIFY_CLIENT → NOTIFY_SECURITY → конец === -->
+    <bpmn:serviceTask id="ReleaseFunds" name="RELEASE_FUNDS">
+      <bpmn:documentation>Снятие резерва (компенсация после RESERVE_FUNDS)</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="release_funds" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F_deny</bpmn:incoming>
+      <bpmn:incoming>F_manual_no</bpmn:incoming>
+      <bpmn:outgoing>F6</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="NotifyFailure" name="NOTIFY_CLIENT">
+      <bpmn:documentation>Уведомление клиента об отказе</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify_failure" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F6</bpmn:incoming>
+      <bpmn:outgoing>F7</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="NotifySecurity" name="NOTIFY_SECURITY">
+      <bpmn:documentation>Уведомление безопасности о подозрительной операции</bpmn:documentation>
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="notify_security" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>F7</bpmn:incoming>
+      <bpmn:outgoing>F_to_end_reject</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndRejected" name="Payment rejected">
+      <bpmn:documentation>Платёж отклонён (деньги возвращены/резерв снят)</bpmn:documentation>
+      <bpmn:incoming>F_to_end_reject</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- === Ручная проверка: WAIT_MANUAL_REVIEW, таймер 20 мин = CUT_OFF_ALLOW === -->
+    <bpmn:userTask id="ManualReview" name="WAIT_MANUAL_REVIEW">
+      <bpmn:documentation>Ожидание решения оператора (до 20 мин)</bpmn:documentation>
+      <bpmn:incoming>F_manual</bpmn:incoming>
+      <bpmn:outgoing>F_manual_gw</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:boundaryEvent id="CutoffTimer" name="CUT_OFF 20m" attachedToRef="ManualReview">
+      <bpmn:documentation>По истечении 20 мин — считаем разрешённым, проводим платёж</bpmn:documentation>
+      <bpmn:outgoing>F_cutoff</bpmn:outgoing>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration>PT20M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:exclusiveGateway id="GwManual" name="Решение оператора">
+      <bpmn:incoming>F_manual_gw</bpmn:incoming>
+      <bpmn:outgoing>F_manual_ok</bpmn:outgoing>
+      <bpmn:outgoing>F_manual_no</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Потоки -->
+    <bpmn:sequenceFlow id="F1" sourceRef="Start" targetRef="ReserveFunds" />
+    <bpmn:sequenceFlow id="F2" sourceRef="ReserveFunds" targetRef="FraudCheck" />
+    <bpmn:sequenceFlow id="F3" sourceRef="FraudCheck" targetRef="GwFraud" />
+
+    <bpmn:sequenceFlow id="F_allow" name="allow" sourceRef="GwFraud" targetRef="CaptureFunds">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= fraudDecision = "allow"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="F_deny" name="deny" sourceRef="GwFraud" targetRef="ReleaseFunds">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= fraudDecision = "deny"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="F_manual" name="manual" sourceRef="GwFraud" targetRef="ManualReview">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= fraudDecision = "manual"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="F4" sourceRef="CaptureFunds" targetRef="TransferToMerchant" />
+    <bpmn:sequenceFlow id="F5" sourceRef="TransferToMerchant" targetRef="NotifySuccess" />
+    <bpmn:sequenceFlow id="F_to_end_ok" sourceRef="NotifySuccess" targetRef="EndCompleted" />
+
+    <bpmn:sequenceFlow id="F6" sourceRef="ReleaseFunds" targetRef="NotifyFailure" />
+    <bpmn:sequenceFlow id="F7" sourceRef="NotifyFailure" targetRef="NotifySecurity" />
+    <bpmn:sequenceFlow id="F_to_end_reject" sourceRef="NotifySecurity" targetRef="EndRejected" />
+
+    <bpmn:sequenceFlow id="F_manual_gw" sourceRef="ManualReview" targetRef="GwManual" />
+    <bpmn:sequenceFlow id="F_manual_ok" name="allow" sourceRef="GwManual" targetRef="CaptureFunds">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= manualDecision = "allow"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="F_manual_no" name="deny" sourceRef="GwManual" targetRef="ReleaseFunds">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= manualDecision = "deny"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="F_cutoff" sourceRef="CutoffTimer" targetRef="CaptureFunds" />
+
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="payment_process">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="52" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReserveFunds_di" bpmnElement="ReserveFunds">
+        <dc:Bounds x="130" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FraudCheck_di" bpmnElement="FraudCheck">
+        <dc:Bounds x="270" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="GwFraud_di" bpmnElement="GwFraud" isMarkerVisible="true">
+        <dc:Bounds x="415" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CaptureFunds_di" bpmnElement="CaptureFunds">
+        <dc:Bounds x="510" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="TransferToMerchant_di" bpmnElement="TransferToMerchant">
+        <dc:Bounds x="650" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotifySuccess_di" bpmnElement="NotifySuccess">
+        <dc:Bounds x="790" y="80" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndCompleted_di" bpmnElement="EndCompleted">
+        <dc:Bounds x="932" y="102" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReleaseFunds_di" bpmnElement="ReleaseFunds">
+        <dc:Bounds x="415" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotifyFailure_di" bpmnElement="NotifyFailure">
+        <dc:Bounds x="555" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="NotifySecurity_di" bpmnElement="NotifySecurity">
+        <dc:Bounds x="695" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndRejected_di" bpmnElement="EndRejected">
+        <dc:Bounds x="837" y="252" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ManualReview_di" bpmnElement="ManualReview">
+        <dc:Bounds x="415" y="370" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="CutoffTimer_di" bpmnElement="CutoffTimer">
+        <dc:Bounds x="487" y="352" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="GwManual_di" bpmnElement="GwManual" isMarkerVisible="true">
+        <dc:Bounds x="555" y="395" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="F1_di" bpmnElement="F1">
+        <di:waypoint x="88" y="120" />
+        <di:waypoint x="130" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F2_di" bpmnElement="F2">
+        <di:waypoint x="230" y="120" />
+        <di:waypoint x="270" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F3_di" bpmnElement="F3">
+        <di:waypoint x="370" y="120" />
+        <di:waypoint x="440" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_allow_di" bpmnElement="F_allow">
+        <di:waypoint x="440" y="115" />
+        <di:waypoint x="510" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_deny_di" bpmnElement="F_deny">
+        <di:waypoint x="440" y="165" />
+        <di:waypoint x="465" y="230" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_manual_di" bpmnElement="F_manual">
+        <di:waypoint x="415" y="165" />
+        <di:waypoint x="465" y="370" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F4_di" bpmnElement="F4">
+        <di:waypoint x="610" y="120" />
+        <di:waypoint x="650" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F5_di" bpmnElement="F5">
+        <di:waypoint x="750" y="120" />
+        <di:waypoint x="790" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_to_end_ok_di" bpmnElement="F_to_end_ok">
+        <di:waypoint x="890" y="120" />
+        <di:waypoint x="932" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F6_di" bpmnElement="F6">
+        <di:waypoint x="515" y="270" />
+        <di:waypoint x="555" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F7_di" bpmnElement="F7">
+        <di:waypoint x="655" y="270" />
+        <di:waypoint x="695" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_to_end_reject_di" bpmnElement="F_to_end_reject">
+        <di:waypoint x="795" y="270" />
+        <di:waypoint x="837" y="270" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_manual_gw_di" bpmnElement="F_manual_gw">
+        <di:waypoint x="515" y="420" />
+        <di:waypoint x="555" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_manual_ok_di" bpmnElement="F_manual_ok">
+        <di:waypoint x="580" y="395" />
+        <di:waypoint x="560" y="120" />
+        <di:waypoint x="510" y="120" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_manual_no_di" bpmnElement="F_manual_no">
+        <di:waypoint x="580" y="445" />
+        <di:waypoint x="465" y="310" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="F_cutoff_di" bpmnElement="F_cutoff">
+        <di:waypoint x="505" y="370" />
+        <di:waypoint x="560" y="120" />
+        <di:waypoint x="510" y="120" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+
+</bpmn:definitions>
